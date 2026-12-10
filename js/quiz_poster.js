@@ -422,9 +422,12 @@
     let toSvg;
     if (proj && typeof proj.toScreen === 'function') {
       toSvg = ([lng, lat]) => proj.toScreen(lng, lat);
+    } else if (typeof window !== 'undefined' && window.AlbersProjector) {
+      const fb = new window.AlbersProjector(1000, 700, { west: 25, east: 146, south: -10, north: 58 });
+      toSvg = ([lng, lat]) => fb.toScreen(lng, lat);
     } else {
       const latToMerc = (lat) => Math.log(Math.tan(Math.PI * 0.25 + lat * DEG * 0.5));
-      const B = { west: 66, east: 142, south: 14, north: 55 };
+      const B = { west: 25, east: 146, south: -10, north: 58 };
       const spanLng = B.east - B.west;
       const spanLat = (latToMerc(B.north) - latToMerc(B.south)) * RAD_TO_DEG;
       const mScale = Math.min(1000 / spanLng, 700 / spanLat);

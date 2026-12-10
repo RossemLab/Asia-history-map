@@ -71,33 +71,76 @@
       .replace(/'/g, '&#39;');
   }
 
-  class MercatorProjector {
-    constructor(width, height, bounds) {
+  class AlbersProjector {
+    constructor(width, height, bounds, opts = {}) {
       this.width = width;
       this.height = height;
       this.bounds = bounds;
-      const spanLng = bounds.east - bounds.west;
-      const spanLat = (this._latToMerc(bounds.north) - this._latToMerc(bounds.south)) * RAD_TO_DEG;
-      this.scale = Math.min(width / spanLng, height / spanLat);
-      this.padX = (width - spanLng * this.scale) * 0.5;
-      this.padY = (height - spanLat * this.scale) * 0.5;
-      this.northMerc = this._latToMerc(bounds.north);
+      this.projectionType = 'albers';
+      this.lon0 = opts.lon0 !== undefined ? opts.lon0 : 85;
+      this.lat1 = opts.lat1 !== undefined ? opts.lat1 : 15;
+      this.lat2 = opts.lat2 !== undefined ? opts.lat2 : 45;
+      this.lat0 = opts.lat0 !== undefined ? opts.lat0 : 30;
+
+      const phi1 = this.lat1 * DEG_TO_RAD;
+      const phi2 = this.lat2 * DEG_TO_RAD;
+      const phi0 = this.lat0 * DEG_TO_RAD;
+      this._n = 0.5 * (Math.sin(phi1) + Math.sin(phi2));
+      this._C = Math.cos(phi1) ** 2 + 2 * this._n * Math.sin(phi1);
+      this._rho0 = Math.sqrt(Math.max(0, this._C - 2 * this._n * Math.sin(phi0))) / this._n;
+
+      let uMin = Infinity;
+      let uMax = -Infinity;
+      let vMin = Infinity;
+      let vMax = -Infinity;
+      const steps = 40;
+      const push = (lng, lat) => {
+        const [u, v] = this._rawProject(lng, lat);
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+      };
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        push(bounds.west + (bounds.east - bounds.west) * t, bounds.south);
+        push(bounds.west + (bounds.east - bounds.west) * t, bounds.north);
+        push(bounds.west, bounds.south + (bounds.north - bounds.south) * t);
+        push(bounds.east, bounds.south + (bounds.north - bounds.south) * t);
+      }
+      this._uMin = uMin;
+      this._uMax = uMax;
+      this._vMin = vMin;
+      this._vMax = vMax;
+      const uSpan = Math.max(1e-6, uMax - uMin);
+      const vSpan = Math.max(1e-6, vMax - vMin);
+      this.scale = Math.min(width / uSpan, height / vSpan);
+      this.padX = (width - uSpan * this.scale) * 0.5;
+      this.padY = (height - vSpan * this.scale) * 0.5;
     }
 
-    _latToMerc(lat) {
-      return Math.log(Math.tan(Math.PI * 0.25 + (lat * DEG_TO_RAD) * 0.5));
+    _rawProject(lng, lat) {
+      const theta = this._n * (lng - this.lon0) * DEG_TO_RAD;
+      const rho = Math.sqrt(Math.max(0, this._C - 2 * this._n * Math.sin(lat * DEG_TO_RAD))) / this._n;
+      return [rho * Math.sin(theta), this._rho0 - rho * Math.cos(theta)];
     }
 
     toScreen(lng, lat) {
-      const x = (lng - this.bounds.west) * this.scale + this.padX;
-      const y = (this.northMerc - this._latToMerc(lat)) * RAD_TO_DEG * this.scale + this.padY;
+      const [u, v] = this._rawProject(lng, lat);
+      const x = (u - this._uMin) * this.scale + this.padX;
+      const y = (this._vMax - v) * this.scale + this.padY;
       return [x, y];
     }
 
     toGeo(x, y) {
-      const lng = (x - this.padX) / this.scale + this.bounds.west;
-      const merc = this.northMerc - (y - this.padY) / (this.scale * RAD_TO_DEG);
-      const lat = (2 * Math.atan(Math.exp(merc)) - Math.PI * 0.5) * RAD_TO_DEG;
+      const u = (x - this.padX) / this.scale + this._uMin;
+      const v = this._vMax - (y - this.padY) / this.scale;
+      const dy = this._rho0 - v;
+      const rho = Math.hypot(u, dy);
+      const theta = Math.atan2(u, dy);
+      const lng = this.lon0 + (theta / this._n) * RAD_TO_DEG;
+      const sinLat = Math.max(-1, Math.min(1, (this._C - (rho * this._n) ** 2) / (2 * this._n)));
+      const lat = Math.asin(sinLat) * RAD_TO_DEG;
       return [lng, lat];
     }
 
@@ -109,13 +152,29 @@
         Math.cos(coordA[1] * DEG_TO_RAD) *
           Math.cos(coordB[1] * DEG_TO_RAD) *
           Math.sin(dLng * 0.5) ** 2;
-      return 12742 * Math.asin(Math.sqrt(a));
+      return 12742 * Math.asin(Math.sqrt(Math.min(1, a)));
     }
 
     ringToSvgPath(ring) {
       let out = '';
       for (let i = 0; i < ring.length; i++) {
-        const [px, py] = this.toScreen(ring[i][0], ring[i][1]);
+        const cur = ring[i];
+        if (i > 0) {
+          const prev = ring[i - 1];
+          const span = Math.max(Math.abs(cur[0] - prev[0]), Math.abs(cur[1] - prev[1]));
+          if (span > 2.0) {
+            const segs = Math.min(24, Math.ceil(span / 1.5));
+            for (let s = 1; s < segs; s++) {
+              const f = s / segs;
+              const [ix, iy] = this.toScreen(
+                prev[0] + (cur[0] - prev[0]) * f,
+                prev[1] + (cur[1] - prev[1]) * f
+              );
+              out += 'L' + ix.toFixed(1) + ' ' + iy.toFixed(1);
+            }
+          }
+        }
+        const [px, py] = this.toScreen(cur[0], cur[1]);
         out += (i === 0 ? 'M' : 'L') + px.toFixed(1) + ' ' + py.toFixed(1);
       }
       return out ? out + 'Z' : '';
@@ -326,6 +385,7 @@
       return false;
     }
   }
+  const MercatorProjector = AlbersProjector;
 
   const SVG_ICONS = {
     pin: '<svg class="ico-svg" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M8 1.5a4.4 4.4 0 0 0-4.4 4.4c0 3.2 4.4 8.6 4.4 8.6s4.4-5.4 4.4-8.6A4.4 4.4 0 0 0 8 1.5zm0 6a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2z" fill="currentColor"/></svg>',
@@ -374,12 +434,17 @@
         dict: {},
       });
 
-      this.projector = new MercatorProjector(1000, 700, {
-        west: 66,
-        east: 142,
-        south: 14,
-        north: 55,
-      });
+      this.projector = new AlbersProjector(
+        1000,
+        700,
+        {
+          west: 25,
+          east: 146,
+          south: -10,
+          north: 58,
+        },
+        { lon0: 85, lat1: 15, lat2: 45, lat0: 30 }
+      );
 
       this.minYear = this.dynasties[0].fromYear;
       this.maxYear = this.dynasties[this.dynasties.length - 1].toYear;
@@ -460,6 +525,7 @@
       this._bindDom();
       this._runWithDeferredTypography(() => {
         this._applyCamera(true);
+        this._buildGraticule();
         this._buildTerrainRivers();
         this._buildModernProvinces();
         this._buildNeighborCountries();
@@ -1369,15 +1435,15 @@
     _getDefaultCamera() {
       if (typeof window !== 'undefined') {
         if (window.innerWidth <= 900 && window.innerWidth < window.innerHeight) {
-          const w = 340;
+          const w = 680;
           const h = Math.round(w * this._getViewportAspect());
-          return { x: 430, y: 225, w, h, zoom: 1000 / w };
+          return { x: 160, y: 75, w, h, zoom: 1000 / w };
         }
         if (window.innerWidth <= 900) {
-          return { x: 410, y: 220, w: 380, h: 420, zoom: 1000 / 380 };
+          return { x: 130, y: 60, w: 740, h: 560, zoom: 1000 / 740 };
         }
       }
-      return { x: 350, y: 215, w: 500, h: 420, zoom: 2 };
+      return { x: 115, y: 55, w: 770, h: 570, zoom: 1000 / 770 };
     }
 
     _id(id) {
@@ -1399,6 +1465,7 @@
       this.svg = this._id('atlas-svg');
       this.grpTerrain = this._id('grp-terrain');
       this.terrainTileLayer = this._id('grp-terrain-tiles');
+      this.grpGraticule = this._id('grp-graticule');
       const reliefEl = this._id('terrain-relief-img');
       const initReliefHref = reliefEl && typeof reliefEl.getAttribute === 'function' ? reliefEl.getAttribute('href') : '';
       this._usingMobileRelief = Boolean(initReliefHref && initReliefHref.indexOf('terrain_relief_mobile') >= 0);
@@ -2311,7 +2378,7 @@
       this._syncDocumentSeoMeta();
       this._syncSeoDirectoryLocale();
 
-      this._id('txt-seal').textContent = this.uiStr('brand_seal', '江山时序');
+      this._id('txt-seal').textContent = this.uiStr('brand_seal', '亚洲时序');
       const homeLink = this._id('act-home');
       if (homeLink) {
         // Home = a clean URL in the current language; this is the "reset" entry point.
@@ -2325,7 +2392,7 @@
                 : './';
         homeLink.title = this.locale === 'en' ? 'Back to home' : this._zh('回到首页');
       }
-      this._id('txt-subtitle').textContent = this.uiStr('brand_sub', '中国历史地图 · 战国 → 今');
+      this._id('txt-subtitle').textContent = this.uiStr('brand_sub', '亚洲历史交互地图 · 多元视角');
       const lblLayersBtn = this._id('lbl-layers-btn');
       if (lblLayersBtn) {
         lblLayersBtn.textContent = this.uiStr('btn_layers', '图层');
@@ -2863,6 +2930,59 @@
       this._invalidateTypographyLayout();
       if (this.svg && this.camera && this.grpCorridors && this.grpSettlements) {
         this._rescaleSvgTypography();
+      }
+    }
+
+    _buildGraticule() {
+      if (!this.grpGraticule) return;
+      this.grpGraticule.innerHTML = '';
+      const parallels = [-15, 0, 15, 30, 45, 60];
+      const meridians = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150];
+
+      for (const lat of parallels) {
+        let d = '';
+        for (let lng = 10; lng <= 165; lng += 2) {
+          const [x, y] = this.projector.toScreen(lng, lat);
+          d += (lng === 10 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1);
+        }
+        this._svgNode(
+          'path',
+          { d, class: `graticule-line${lat === 0 || lat === 30 ? ' is-major' : ''}` },
+          this.grpGraticule
+        );
+        const [lx, ly] = this.projector.toScreen(24, lat);
+        if (lx > -40 && lx < 1040 && ly > -10 && ly < 710) {
+          const lbl = this._svgNode(
+            'text',
+            { class: 'graticule-label', x: (lx - 4).toFixed(1), y: (ly - 2.5).toFixed(1), 'text-anchor': 'end' },
+            this.grpGraticule
+          );
+          lbl.textContent = lat === 0 ? '0°' : lat > 0 ? `${lat}°N` : `${-lat}°S`;
+        }
+      }
+
+      for (const lng of meridians) {
+        let d = '';
+        for (let lat = -16; lat <= 64; lat += 2) {
+          const [x, y] = this.projector.toScreen(lng, lat);
+          d += (lat === -16 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1);
+        }
+        this._svgNode(
+          'path',
+          { d, class: `graticule-line${lng === 90 || lng === 60 || lng === 120 ? ' is-major' : ''}` },
+          this.grpGraticule
+        );
+        if (lng >= 30 && lng <= 135) {
+          const [lx, ly] = this.projector.toScreen(lng, 59.5);
+          if (lx > 10 && lx < 990 && ly > -20 && ly < 690) {
+            const lbl = this._svgNode(
+              'text',
+              { class: 'graticule-label', x: lx.toFixed(1), y: (ly - 3).toFixed(1), 'text-anchor': 'middle' },
+              this.grpGraticule
+            );
+            lbl.textContent = `${lng}°E`;
+          }
+        }
       }
     }
 
@@ -3481,14 +3601,14 @@
 
       const polGroup = this._svgNode('g', {}, this.grpPolities);
       const polLabelParent = this.grpPolityLabels || polGroup;
-      const zOrder = { neighbor: 0, main: 1, rival: 2, protectorate: 3 };
+      const zOrder = { neighbor: 0, main: 1, peer: 1, nomad: 1, rival: 2, tributary: 2, protectorate: 3 };
       const sorted = (snap.polities || [])
         .slice()
         .sort((a, b) => (zOrder[a.role] || 0) - (zOrder[b.role] || 0));
       const ownPaths = [];
 
       for (const pol of sorted) {
-        const isN = pol.role === 'neighbor';
+        const isN = pol.role === 'neighbor' && !pol.tint;
         const attrs = {
           d: this.projector.shapeToSvgPath(pol.shape),
           class: `polity-shape ${pol.role}`,
@@ -3496,7 +3616,7 @@
         if (!isN) {
           attrs.fill = pol.tint;
           attrs.stroke = pol.tint;
-          ownPaths.push(attrs.d);
+          if (pol.role !== 'neighbor') ownPaths.push(attrs.d);
         }
         const path = this._svgNode('path', attrs, polGroup);
         path.dataset.polityTitle = pol.title;
@@ -6533,8 +6653,8 @@
       }
       const grid = document.createElement('div');
       grid.className = 'key-grid key-polities-grid';
-      const core = (snap.polities || []).filter((p) => p.role !== 'neighbor');
-      const hasNeighbors = (snap.polities || []).some((p) => p.role === 'neighbor');
+      const core = (snap.polities || []).filter((p) => p.role !== 'neighbor' || Boolean(p.tint));
+      const hasNeighbors = (snap.polities || []).some((p) => p.role === 'neighbor' && !p.tint);
       const eraFocusTitle = this.activePolity ? null : this._eraFocusTitle();
       const curDynForKey = this.dynasties[this.dynastyIdx];
       for (const p of core) {
@@ -6666,7 +6786,7 @@
       const cur = this.dynasties && this.dynasties[this.dynastyIdx];
       let pageTitle = isEn
         ? this.uiStr('title', 'Jiangshan Atlas · Interactive Historical Atlas of China (403 BCE – Present)')
-        : '江山时序 · 中国历史地图时间轴（战国至现代历代疆域、州郡政区与古今地名沿革）';
+        : '亚洲时序 · 亚洲历史交互地图（Albers等积投影 · 多元文明视角）';
       let pageDesc = isEn
         ? 'Explore 2,400+ years of Chinese history from the Warring States (403 BCE) to the present across 18 eras, 200+ multi-stage territory snapshots, 500+ milestones, 700+ city landmarks, 20 strategic passes, and 130+ person chronicles.'
         : '交互式中国历史地图时间轴（公元前403年战国三家分晋至现代）：浏览18个朝代、200+幅多阶段历史疆域与州道政区快照、500+条编年大事、700+处城池地标、20座天下名关与百余位青史人物行迹。';
@@ -8808,6 +8928,8 @@
             const levels = new Map();
             for (const [z, list] of Object.entries(idx.levels)) levels.set(Number(z), new Set(list));
             this._terrainTileSize = idx.tileSize || 256;
+            this._terrainProjection = idx.projection || 'mercator';
+            this._terrainRect = Array.isArray(idx.rect) && idx.rect.length === 4 ? idx.rect : [-80, -40, 1160, 780];
             this._terrainIndex = levels.size ? levels : null;
             return this._terrainIndex;
           })
@@ -8826,10 +8948,24 @@
       if (conn && (conn.saveData || /(^|-)2g$|^3g$/.test(conn.effectiveType || ''))) return null;
       // Sized for CSS pixels, not device pixels: the relief is a 48%-opacity backdrop, and
       // matching retina density would quadruple the tiles per screen.
-      const need = pxPerUnit * this.projector.scale;
       // Base image: 2 px per SVG unit (1 px while the 1160x780 mobile preview is up);
       // no gain while it is not being upscaled.
       const basePxPerUnit = this._usingMobileRelief ? 1 : 2;
+      const isAlbersSvg = this._terrainProjection === 'albers-svg';
+      if (isAlbersSvg) {
+        if (pxPerUnit <= basePxPerUnit * 0.85) return null;
+        const bw = this._terrainRect ? this._terrainRect[2] : 1160;
+        const ppu = (lz) => (this._terrainTileSize * 2 ** lz) / bw;
+        const levels = [...this._terrainIndex.keys()].sort((a, b) => a - b);
+        let z = levels[0];
+        for (const lz of levels) {
+          z = lz;
+          if (ppu(lz) >= pxPerUnit * 0.8) break;
+        }
+        if (mode === 'commit') this._terrainTileZ = z;
+        return z;
+      }
+      const need = pxPerUnit * this.projector.scale;
       if (need <= basePxPerUnit * this.projector.scale * 0.85) return null;
       const ppd = (lz) => (this._terrainTileSize * 2 ** lz) / 360;
       const levels = [...this._terrainIndex.keys()].sort((a, b) => a - b);
@@ -8862,6 +8998,36 @@
       const visH = rect.height / pxPerUnit;
       const cx = cam.x + cam.w / 2;
       const cy = cam.y + cam.h / 2;
+      if (this._terrainProjection === 'albers-svg') {
+        const [bx, by, bw, bh] = this._terrainRect || [-80, -40, 1160, 780];
+        const n = 2 ** z;
+        const tw = bw / n;
+        const th = bh / n;
+        const x0 = Math.max(0, Math.floor((cx - visW / 2 - bx) / tw));
+        const x1 = Math.min(n - 1, Math.floor((cx + visW / 2 - bx) / tw));
+        const y0 = Math.max(0, Math.floor((cy - visH / 2 - by) / th));
+        const y1 = Math.min(n - 1, Math.floor((cy + visH / 2 - by) / th));
+        const fx = (cx - bx) / tw;
+        const fy = (cy - by) / th;
+        const minZ = Math.min(...this._terrainIndex.keys());
+        const out = new Map();
+        for (let x = x0; x <= x1; x++) {
+          for (let y = y0; y <= y1; y++) {
+            const dist = Math.hypot(x + 0.5 - fx, y + 0.5 - fy);
+            for (let lz = z; lz >= minZ; lz--) {
+              const d = z - lz;
+              const t = { z: lz, x: x >> d, y: y >> d, dist, top: lz === z };
+              if (this._terrainIndex.get(lz).has(`${t.x}_${t.y}`)) {
+                const key = `${t.z}/${t.x}/${t.y}`;
+                const prev = out.get(key);
+                if (!prev || prev.dist > dist) out.set(key, t);
+                break;
+              }
+            }
+          }
+        }
+        return [...out].sort((a, b) => a[1].dist - b[1].dist);
+      }
       const [west, north] = this.projector.toGeo(cx - visW / 2, cy - visH / 2);
       const [east, south] = this.projector.toGeo(cx + visW / 2, cy + visH / 2);
       const [lonC, latC] = this.projector.toGeo(cx, cy);
@@ -8995,12 +9161,21 @@
       // `fresh` is centre-out, so the tiles the user is looking at are requested first.
       for (const [key, t] of fresh) {
         const n = 2 ** t.z;
-        const lonW = (t.x / n) * 360 - 180;
-        const lonE = ((t.x + 1) / n) * 360 - 180;
-        const latN = Math.atan(Math.sinh(Math.PI * (1 - (2 * t.y) / n))) * RAD_TO_DEG;
-        const latS = Math.atan(Math.sinh(Math.PI * (1 - (2 * (t.y + 1)) / n))) * RAD_TO_DEG;
-        const [px0, py0] = this.projector.toScreen(lonW, latN);
-        const [px1, py1] = this.projector.toScreen(lonE, latS);
+        let px0, py0, px1, py1;
+        if (this._terrainProjection === 'albers-svg') {
+          const [bx, by, bw, bh] = this._terrainRect || [-80, -40, 1160, 780];
+          px0 = bx + (t.x / n) * bw;
+          px1 = bx + ((t.x + 1) / n) * bw;
+          py0 = by + (t.y / n) * bh;
+          py1 = by + ((t.y + 1) / n) * bh;
+        } else {
+          const lonW = (t.x / n) * 360 - 180;
+          const lonE = ((t.x + 1) / n) * 360 - 180;
+          const latN = Math.atan(Math.sinh(Math.PI * (1 - (2 * t.y) / n))) * RAD_TO_DEG;
+          const latS = Math.atan(Math.sinh(Math.PI * (1 - (2 * (t.y + 1)) / n))) * RAD_TO_DEG;
+          [px0, py0] = this.projector.toScreen(lonW, latN);
+          [px1, py1] = this.projector.toScreen(lonE, latS);
+        }
         const img = document.createElementNS(NS, 'image');
         img.setAttribute('class', 'terrain-tile');
         // A hair of overlap hides anti-aliased seams between neighbours.
@@ -9030,13 +9205,11 @@
       const rw = rect.width || 1000;
       const rh = rect.height || 700;
       const screenScale = Math.min(rw / this.camera.w, rh / this.camera.h);
-      const [, centerLat] = this.projector.toGeo(
-        this.camera.x + this.camera.w * 0.5,
-        this.camera.y + this.camera.h * 0.5
-      );
-      const clampedLat = Math.max(-70, Math.min(70, centerLat || 34));
-      const kmPerSvgUnit =
-        (111.32 * Math.cos(clampedLat * DEG_TO_RAD)) / this.projector.scale;
+      const cx = this.camera.x + this.camera.w * 0.5;
+      const cy = this.camera.y + this.camera.h * 0.5;
+      const pA = this.projector.toGeo(cx - 0.5, cy);
+      const pB = this.projector.toGeo(cx + 0.5, cy);
+      const kmPerSvgUnit = Math.max(0.01, this.projector.greatCircleKm(pA, pB));
       const kmPerCssPx = kmPerSvgUnit / Math.max(0.05, screenScale);
 
       const candidates = [20, 50, 100, 200, 500, 1000, 1500];
@@ -11662,6 +11835,9 @@
       }
       bindToggle('chk-provinces', this.grpProvinces);
       bindToggle('chk-prov-names', this.grpProvNames);
+      if (this._id('chk-graticule') && this.grpGraticule) {
+        bindToggle('chk-graticule', this.grpGraticule);
+      }
       this._id('chk-polities').addEventListener('change', (e) => {
         this.grpPolities.classList.toggle('is-hidden', !e.target.checked);
         if (this.grpPolityLabels) {
@@ -13373,6 +13549,7 @@
   HistoricalAtlasController._projectorClass = MercatorProjector;
   HistoricalAtlasController._eraDynastyPrefixes = ERA_DYNASTY_PREFIXES;
 
+  window.AlbersProjector = AlbersProjector;
   window.MercatorProjector = MercatorProjector;
   window.HistoricalAtlasController = HistoricalAtlasController;
   // Modules such as js/atlas_quiz.js that loaded before this file queue an installer.

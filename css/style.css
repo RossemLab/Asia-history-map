@@ -708,6 +708,37 @@ html.deeplink-boot #inp-year {
   pointer-events: none;
 }
 
+#grp-graticule {
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+#grp-graticule.is-hidden {
+  opacity: 0;
+}
+
+.graticule-line {
+  fill: none;
+  stroke: rgba(74, 88, 92, 0.20);
+  stroke-width: 0.55;
+  stroke-dasharray: 2.5 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.graticule-line.is-major {
+  stroke: rgba(74, 88, 92, 0.30);
+  stroke-dasharray: 4 3;
+}
+
+.graticule-label {
+  font-family: var(--sans-stack);
+  font-size: 7.2px;
+  fill: rgba(68, 78, 82, 0.56);
+  letter-spacing: 0.02em;
+  user-select: none;
+  pointer-events: none;
+}
+
 .hydro-lake {
   fill: rgba(96, 158, 188, 0.62);
   stroke: rgba(44, 108, 138, 0.78);
