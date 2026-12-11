@@ -739,6 +739,46 @@ html.deeplink-boot #inp-year {
   pointer-events: none;
 }
 
+.ev-perspectives {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(93, 85, 76, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ev-persp-item {
+  background: rgba(246, 240, 228, 0.72);
+  border-left: 2.5px solid #8c5a32;
+  border-radius: 0 5px 5px 0;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text-main);
+}
+
+.ev-persp-lens {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  color: #6b3c1b;
+  background: rgba(181, 69, 47, 0.10);
+  border-radius: 3px;
+  padding: 0 5px;
+  margin-right: 6px;
+}
+
+.ev-persp-src {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ev-persp-txt {
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+
 .hydro-lake {
   fill: rgba(96, 158, 188, 0.62);
   stroke: rgba(44, 108, 138, 0.78);

@@ -21,7 +21,7 @@
       "s_beisong_b/伽色尼王朝",
       "s_qin/北亚林中诸部",
       "s_beisong_b/乌古斯",
-      "s_beisong_a0/喀喇汗王朝",
+      "s_beisong_b/喀喇汗王朝",
       "s_beisong_a0/蒙古诸部",
       "s_beisong_b/塞尔柱帝国",
       "s_beisong_b/钦察",
@@ -29,7 +29,12 @@
       "s_beisong_b/波罗王朝",
       "s_beisong_b/普腊蒂哈腊",
       "s_beisong_a0/高昌回鹘",
-      "s_wudai_a/流求"
+      "s_wudai_a/流求",
+      "s_beisong_b/钦察汗国联盟",
+      "s_beisong_b/法蒂玛哈里发国",
+      "s_beisong_b/拜占庭帝国",
+      "s_beisong_b/朱罗王朝",
+      "s_beisong_b/西遮娄其"
     ],
     "prefectures": [
       "s_tang_a/泽州",
@@ -1901,8 +1906,8 @@
       "id": "吐蕃诸部",
       "properties": {
         "title": "吐蕃诸部",
-        "tint": null,
-        "role": "neighbor",
+        "tint": "#9d5a3c",
+        "role": "peer",
         "anchor": [91, 32.48]
       },
       "geometry": {

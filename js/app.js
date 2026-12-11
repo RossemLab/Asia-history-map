@@ -1949,7 +1949,12 @@
         );
         if (sameYr.length) exactM = sameYr[sameYr.length - 1];
       }
-      return exactM ? this._eventEraLabel(dynasty, exactM) : refLabel;
+      const base = exactM ? this._eventEraLabel(dynasty, exactM) : refLabel;
+      if (this.year >= 622 && this.year <= 1924) {
+        const ah = Math.floor(((this.year - 622) * 33) / 32) + 1;
+        return this.locale === 'en' ? `${base} · ${ah} AH` : `${base} · 希吉拉${ah}年`;
+      }
+      return base;
     }
 
     _formatSpanEraZh(sp, targetNum) {
@@ -3013,6 +3018,7 @@
           let mi = 0,
             mn = m.length,
             nextKeep = 0;
+          let allInScsReefs = true;
           while (si < sn) {
             let b,
               sh = 0,
@@ -3032,7 +3038,12 @@
             } while (b >= 32);
             y += v & 1 ? ~(v >>> 1) : v >>> 1;
             if (vIdx === nextKeep) {
-              const sc = this.projector.toScreen(x / 100, y / 100);
+              const lng = x / 100;
+              const lat = y / 100;
+              if (!(lng > 109.0 && lng < 120.0 && lat > 3.0 && lat < 18.0)) {
+                allInScsReefs = false;
+              }
+              const sc = this.projector.toScreen(lng, lat);
               pts.push([sc[0], sc[1], `${sc[0].toFixed(1)} ${sc[1].toFixed(1)}`]);
               if (mi < mn) {
                 let mb,
@@ -3050,7 +3061,7 @@
             }
             vIdx++;
           }
-          return (simpCache[aid] = pts);
+          return (simpCache[aid] = allInScsReefs && pts.length ? [] : pts);
         };
         const renderChainSeq = (refs, closed) => {
           const seqPts = [];
@@ -3128,6 +3139,7 @@
       const dashPaths = [];
       for (const prov of this.provinces) {
         const isDash = String(prov.code).includes('_JD');
+        if (isDash) continue;
         const pathD = isDash
           ? this.projector.multiRingsToSvgPath(prov.rings)
           : (bounds.provPaths && bounds.provPaths.get(prov)) ||
@@ -7567,12 +7579,24 @@
     _syncMilestoneSource(dynasty) {
       const listEl = this._id('milestone-list');
       if (!listEl || typeof listEl.querySelectorAll !== 'function') return;
-      listEl.querySelectorAll('.ev-src').forEach((n) => n.remove());
+      listEl.querySelectorAll('.ev-src, .ev-perspectives').forEach((n) => n.remove());
       if (this.locale === 'en' || this.activePolity || !dynasty) return;
       const idx = this._activeMilestoneIndex(dynasty);
       const m = (dynasty.milestones || [])[idx];
       const li = listEl.children[idx];
       if (!m || !li) return;
+      if (Array.isArray(m.perspectives) && m.perspectives.length) {
+        const wrap = document.createElement('div');
+        wrap.className = 'ev-perspectives';
+        for (const p of m.perspectives) {
+          const card = document.createElement('div');
+          card.className = 'ev-persp-item';
+          card.innerHTML = `<span class="ev-persp-lens">${escHtml(p.lens || '')}</span><span class="ev-persp-src">${escHtml(p.source || '')}</span><div class="ev-persp-txt">${escHtml(p.text || '')}</div>`;
+          wrap.appendChild(card);
+        }
+        li.appendChild(wrap);
+        if (this.locale === 'zh-tw') this._applyZhHantDom(wrap);
+      }
       const data = typeof window !== 'undefined' ? window.ATLAS_MILESTONE_SOURCES : null;
       if (!data) {
         this._ensureMilestoneSources().then((loaded) => {
@@ -9394,7 +9418,9 @@
       const isNarrowMobile = vw <= 640;
       const isMobile = vw <= 900;
       const mobileTypoBoost = isNarrowMobile ? 1.46 : isMobile ? 1.22 : 1.0;
-      const s = (1 / Math.sqrt(z)) * mobileTypoBoost;
+      // Full-Asia Albers spans ~1.6x more longitude than the legacy China canvas; scale labels down proportionally.
+      const asiaTypoScale = 0.55;
+      const s = (1 / Math.sqrt(z)) * mobileTypoBoost * asiaTypoScale;
       const invScale = s.toFixed(3);
       const tier2MinZoom = isMobile ? 3.2 : 2.22;
       const showTier2 = z >= tier2MinZoom;
